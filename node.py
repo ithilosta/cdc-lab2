@@ -15,6 +15,7 @@ class Node:
         self.peers = peers
         self.lock = Lock()
         self.lamport = 0
+        self.clock = {}
         self.messages = []
         self.received = {}
         self.outboxes = {peer: Queue() for peer in peers}
@@ -48,7 +49,11 @@ class Node:
 
     def say(self, text):
         self.lamport += 1
-        message = {"text": text, "from": self.name, "lamport": self.lamport}
+        self.tick()
+        message = {
+            "text": text, "from": self.name, "lamport": self.lamport,
+            "vc": self.clock.copy(),
+        }
         self.messages.append(message)
         self.broadcast(message)
 
@@ -57,8 +62,14 @@ class Node:
         if sequence <= self.received.get(sender, 0):
             return
         self.lamport = max(self.lamport, event["lamport"]) + 1
+        for peer, count in event["vc"].items():
+            self.clock[peer] = max(self.clock.get(peer, 0), count)
+        self.tick()
         self.messages.append(event)
         self.received[sender] = sequence
+
+    def tick(self):
+        self.clock[self.name] = self.clock.get(self.name, 0) + 1
 
 
 class Handler(BaseHTTPRequestHandler):
