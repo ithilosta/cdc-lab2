@@ -17,6 +17,8 @@ class Node:
         self.lamport = 0
         self.clock = {}
         self.messages = []
+        self.delivered = {}
+        self.pending = []
         self.received = {}
         self.outboxes = {peer: Queue() for peer in peers}
         for peer, address in peers.items():
@@ -54,19 +56,40 @@ class Node:
             "text": text, "from": self.name, "lamport": self.lamport,
             "vc": self.clock.copy(),
         }
-        self.messages.append(message)
-        self.broadcast(message)
+        seen = self.delivered.copy()
+        self.deliver(message)
+        self.broadcast({"kind": "chat", "message": message, "seen": seen})
 
     def receive(self, sender, sequence, event):
         # A retry after a lost acknowledgment must have no side effects.
         if sequence <= self.received.get(sender, 0):
             return
-        self.lamport = max(self.lamport, event["lamport"]) + 1
-        for peer, count in event["vc"].items():
-            self.clock[peer] = max(self.clock.get(peer, 0), count)
-        self.tick()
-        self.messages.append(event)
+        self.pending.append(event)
+        self.deliver_pending()
         self.received[sender] = sequence
+
+    def deliver_pending(self):
+        while self.pending:
+            waiting = []
+            for event in self.pending:
+                if any(self.delivered.get(peer, 0) < count
+                       for peer, count in event["seen"].items()):
+                    waiting.append(event)
+                    continue
+                message = event["message"]
+                self.lamport = max(self.lamport, message["lamport"]) + 1
+                for peer, count in message["vc"].items():
+                    self.clock[peer] = max(self.clock.get(peer, 0), count)
+                self.tick()
+                self.deliver(message)
+            if len(waiting) == len(self.pending):
+                return
+            self.pending = waiting
+
+    def deliver(self, message):
+        self.messages.append(message)
+        sender = message["from"]
+        self.delivered[sender] = self.delivered.get(sender, 0) + 1
 
     def tick(self):
         self.clock[self.name] = self.clock.get(self.name, 0) + 1
