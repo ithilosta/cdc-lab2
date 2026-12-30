@@ -8,10 +8,25 @@ from queue import Queue
 from threading import Lock, Thread
 from time import sleep
 from urllib.parse import unquote, urlsplit
+from uuid import uuid4
 
 
 def covers(clock, other):
     return all(clock.get(peer, 0) >= count for peer, count in other.items())
+
+
+class Snapshot:
+    def __init__(self, balance, peers):
+        self.balance = balance
+        self.open_channels = set(peers)
+        self.in_flight = {peer: [] for peer in peers}
+
+    def result(self):
+        return {
+            "done": not self.open_channels,
+            "balance": self.balance,
+            "in_flight": {peer: amounts.copy() for peer, amounts in self.in_flight.items()},
+        }
 
 
 class Node:
@@ -26,6 +41,8 @@ class Node:
         self.pending = []
         self.store = {}
         self.write_counters = {}
+        self.balance = 1000
+        self.snapshots = {}
         self.received = {}
         self.outboxes = {peer: Queue() for peer in peers}
         for peer, address in peers.items():
@@ -76,6 +93,10 @@ class Node:
             self.deliver_pending()
         elif event["kind"] == "version":
             self.keep_version(event["key"], event["version"])
+        elif event["kind"] == "transfer":
+            self.receive_transfer(sender, event["amount"])
+        elif event["kind"] == "marker":
+            self.receive_marker(sender, event["id"])
         else:
             raise ValueError("unknown replication event")
         self.received[sender] = sequence
@@ -124,6 +145,32 @@ class Node:
     def tick(self):
         self.clock[self.name] = self.clock.get(self.name, 0) + 1
 
+    def transfer(self, peer, amount):
+        if peer not in self.peers or type(amount) is not int or not 0 < amount <= self.balance:
+            raise ValueError("invalid transfer")
+        self.balance -= amount
+        self.outboxes[peer].put({"kind": "transfer", "amount": amount})
+
+    def receive_transfer(self, sender, amount):
+        self.balance += amount
+        for snapshot in self.snapshots.values():
+            if sender in snapshot.open_channels:
+                snapshot.in_flight[sender].append(amount)
+
+    def start_snapshot(self, snapshot_id):
+        snapshot = Snapshot(self.balance, self.peers)
+        self.snapshots[snapshot_id] = snapshot
+        # The node lock orders these markers after all earlier outgoing transfers
+        # and before any subsequent transfer can enter a channel.
+        self.broadcast({"kind": "marker", "id": snapshot_id})
+        return snapshot
+
+    def receive_marker(self, sender, snapshot_id):
+        snapshot = self.snapshots.get(snapshot_id)
+        if snapshot is None:
+            snapshot = self.start_snapshot(snapshot_id)
+        snapshot.open_channels.discard(sender)
+
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self, status, body):
@@ -146,6 +193,18 @@ class Handler(BaseHTTPRequestHandler):
             with node.lock:
                 messages = node.messages.copy()
             return self.reply(200, {"messages": messages})
+        if path == "/balance":
+            with node.lock:
+                balance = node.balance
+            return self.reply(200, {"balance": balance})
+        if path.startswith("/snapshot/"):
+            snapshot_id = path[len("/snapshot/"):]
+            with node.lock:
+                snapshot = node.snapshots.get(snapshot_id)
+                result = snapshot.result() if snapshot is not None else None
+            if result is None:
+                return self.reply(404, {"error": "unknown snapshot"})
+            return self.reply(200, result)
         if path.startswith("/kv/"):
             key = unquote(path[len("/kv/"):])
             with node.lock:
@@ -155,18 +214,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         node = self.server.node
-        if self.path not in ("/say", "/replicate"):
+        path = urlsplit(self.path).path
+        if path not in ("/say", "/replicate", "/transfer", "/snapshot"):
             return self.reply(404, {"error": "unknown path"})
+        result = {}
         try:
             body = self.body()
             with node.lock:
-                if self.path == "/say":
+                if path == "/say":
                     node.say(body["text"])
-                else:
+                elif path == "/replicate":
                     node.receive(body["from"], body["seq"], body["event"])
+                elif path == "/transfer":
+                    node.transfer(body["to"], body["amount"])
+                elif path == "/snapshot":
+                    snapshot_id = uuid4().hex
+                    node.start_snapshot(snapshot_id)
+                    result = {"id": snapshot_id}
         except (KeyError, TypeError, ValueError):
             return self.reply(400, {"error": "invalid request"})
-        self.reply(200, {})
+        self.reply(200, result)
 
     def do_PUT(self):
         path = urlsplit(self.path).path
