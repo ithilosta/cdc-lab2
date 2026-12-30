@@ -176,30 +176,6 @@ always exactly 3000. One partner writes this part in a pull request, the other r
 
 Test: `./test.sh -k part6` (skipped until `GET /balance` works)
 
-## Part 7: Publish
-
-1. The job `publish` in `.github/workflows/ci.yml` is already written: when the tests pass on branch `main`, it pushes your
-   image to `ghcr.io/<your GitHub name>/cdc-lab2:<full commit SHA>` (all lowercase). Push once and check that it ran.
-2. Make the package public: your GitHub profile, **Packages**, `cdc-lab2`, **Package settings**, **Change visibility**.
-   Check it: `docker logout ghcr.io`, then `docker pull` your image.
-3. Fill in [NOTES.md](NOTES.md): half a page, no screenshots.
-
-## Submit
-
-Paste the link to your fork into the LMS, one per student or pair. We take your last commit before the deadline, pull the image you
-published for it and run the original tests on it.
-
-| | Solo | Pair |
-|---|---|---|
-| Part 1: Chat with Lamport clocks | 10 | 8 |
-| Part 2: Vector clocks | 5 | 4 |
-| Part 3: Causal order | 5 | 5 |
-| Part 4: Replicated store | 20 | 15 |
-| Part 5: Chaos | 10 | 8 |
-| Part 6: Snapshot | +5 bonus | 10 |
-| Part 7: image public 4, tests pass on GitHub 6, NOTES.md 10 | 20 | 20 |
-| Defense: questions about the parts and your code | 30 | 30 |
-| **Total** | **100** | **100** |
 
 ## Problems
 
